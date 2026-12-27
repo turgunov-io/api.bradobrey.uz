@@ -612,11 +612,13 @@ class Kiosk {
             promo_code = null,
             use_cashback = false,
             cashback_amount = null,
+            is_guest = false,
             scheduled_start_at = null,
             scheduled_end_at = null,
             idempotency_key = null,
         } = req.body || {};
         const effectivePaymentMethod = payment_method || (certificate_code ? 'certificate' : null);
+        const guestBooking = parseBoolean(is_guest, false) === true;
 
         if (!branch_id || !barber_id || (!service_id && !Array.isArray(service_ids))) {
             return res.status(400).json({ error: "branch_id, barber_id, and service_id/service_ids are required" });
@@ -626,8 +628,17 @@ class Kiosk {
         const normalizedSource = allowedSources.includes(source) ? source : 'point';
         let normalizedPhone = normalizePhone(phone_number);
         let effectiveCustomerName = normalizeText(customer_name);
-        if (normalizedSource !== 'site' && (!effectiveCustomerName || !normalizedPhone || !isValidE164(normalizedPhone))) {
+        if (normalizedSource !== 'site' && !guestBooking && (!effectiveCustomerName || !normalizedPhone || !isValidE164(normalizedPhone))) {
             return res.status(400).json({ error: "phone_number must be in E.164 format, e.g. +998991234567" });
+        }
+        if (normalizedSource !== 'site' && guestBooking && !effectiveCustomerName) {
+            return res.status(400).json({ error: 'customer_name is required for guest bookings' });
+        }
+        // The legacy clients table requires a unique phone. Guest bookings do
+        // not ask the visitor for a phone, so keep an internal E.164-shaped
+        // placeholder that is never shown as the guest's contact number.
+        if (guestBooking && !normalizedPhone) {
+            normalizedPhone = `+998000${String(Date.now()).slice(-6)}`;
         }
 
         const serviceIds = Array.isArray(service_ids) && service_ids.length
