@@ -37,6 +37,38 @@ const EMPLOYEE_ARCHIVE_FILTERS = new Set(['active', 'only', 'all']);
 const CALL_LATE_MINUTES = 10;
 const STALE_QUEUE_HOURS = 9;
 
+async function enqueueMarketplaceQueueNotification(entry, type) {
+    if (!entry?.id || !type) return;
+    try {
+        const { data: person, error: personError } = await db
+            .from('marketplace_booking_persons')
+            .select('booking_id')
+            .eq('queue_entry_id', entry.id)
+            .maybeSingle();
+        if (personError || !person?.booking_id) return;
+
+        const { data: booking, error: bookingError } = await db
+            .from('marketplace_bookings')
+            .select('id, marketplace_client_id')
+            .eq('id', person.booking_id)
+            .maybeSingle();
+        if (bookingError || !booking?.marketplace_client_id) return;
+
+        await db.from('marketplace_notifications').insert({
+            marketplace_client_id: booking.marketplace_client_id,
+            type,
+            payload: {
+                booking_id: booking.id,
+                queue_entry_id: entry.id,
+                status: entry.status || null,
+            },
+        });
+    } catch (error) {
+        // Notifications must never make a barber status transition fail.
+        console.warn('[marketplace-queue-notification] enqueue failed:', error.message);
+    }
+}
+
 async function syncMarketplaceBookingCompletion(queueEntryId) {
     const { data: persons, error: personsError } = await db
         .from('marketplace_booking_persons')
@@ -1361,6 +1393,7 @@ const emitCallEvent = (io, entry) => {
         io.to(`client:${entry.client_id}`).emit('queue.client_called', payload);
         io.to(`client:${entry.client_id}`).emit('queue:call', payload);
     }
+    void enqueueMarketplaceQueueNotification(entry, 'YOU_ARE_CALLED');
 };
 
 const emitLifecycleEvent = (io, entry, { type, eventName }) => {
@@ -1376,6 +1409,16 @@ const emitLifecycleEvent = (io, entry, { type, eventName }) => {
     const room = io.to(`branch:${entry.branch_id}`);
     room.emit('queue:update', payload);
     room.emit(eventName, payload);
+    if (entry.client_id) {
+        io.to(`client:${entry.client_id}`).emit('queue:update', payload);
+        io.to(`client:${entry.client_id}`).emit(eventName, payload);
+    }
+    const notificationType = type === 'service_started'
+        ? 'SERVICE_STARTED'
+        : type === 'service_completed'
+            ? 'SERVICE_COMPLETED'
+            : null;
+    if (notificationType) void enqueueMarketplaceQueueNotification(entry, notificationType);
 };
 
 const logVerifixEvent = async ({ actorId, actorRole, barberId, branchId, eventType, io, metadata, source = 'barber_kiosk' }) => {
@@ -2874,7 +2917,7 @@ class Barbers {
             })
             .eq('id', id)
             .eq('barber_id', barberId)
-            .select('id, status, created_at, started_at, service_id, service_ids, payment_method, branch_id')
+            .select('id, status, created_at, started_at, service_id, service_ids, payment_method, branch_id, client_id')
             .maybeSingle();
 
         if (updateError) {
