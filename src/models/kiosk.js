@@ -129,17 +129,32 @@ const isMissingColumnError = (error, column) => {
 const fetchBranchForBooking = async (branchId) => {
     let { data, error } = await db
         .from('branches')
-        .select('id, timezone, marketplace_barbershop_id')
+        .select('id, company_id, timezone, marketplace_barbershop_id')
         .eq('id', branchId)
         .maybeSingle();
+
+    if (isMissingColumnError(error, 'company_id')) {
+        ({ data, error } = await db
+            .from('branches')
+            .select('id, timezone, marketplace_barbershop_id')
+            .eq('id', branchId)
+            .maybeSingle());
+    }
 
     if (isMissingColumnError(error, 'marketplace_barbershop_id')) {
         ({ data, error } = await db
             .from('branches')
-            .select('id, timezone')
+            .select('id, company_id, timezone')
             .eq('id', branchId)
             .maybeSingle());
 
+        if (isMissingColumnError(error, 'company_id')) {
+            ({ data, error } = await db
+                .from('branches')
+                .select('id, timezone')
+                .eq('id', branchId)
+                .maybeSingle());
+        }
         if (data) data.marketplace_barbershop_id = null;
     }
 
@@ -754,6 +769,12 @@ class Kiosk {
         const { data: branch, error: branchError } = await fetchBranchForBooking(branch_id);
         if (branchError) return res.status(500).json({ error: branchError.message });
         if (!branch) return res.status(404).json({ error: 'Branch not found' });
+        if (!branch.company_id) {
+            return res.status(500).json({
+                error: 'Selected branch is not linked to a company',
+                code: 'BRANCH_COMPANY_REQUIRED',
+            });
+        }
 
         const normalizedIdempotencyKey = normalizeText(idempotency_key);
         if (normalizedIdempotencyKey && normalizedIdempotencyKey.length > 255) {
@@ -952,7 +973,11 @@ class Kiosk {
         } else {
             const { data: newClient, error: clientCreateError } = await db
                 .from('clients')
-                .insert({ name: effectiveCustomerName, phone: normalizedPhone })
+            .insert({
+                company_id: branch.company_id,
+                name: effectiveCustomerName,
+                phone: normalizedPhone,
+            })
                 .select('id')
                 .maybeSingle();
             if (clientCreateError) return res.status(500).json({ error: clientCreateError.message });
@@ -1040,6 +1065,7 @@ class Kiosk {
         }
 
         const insertPayload = {
+            company_id: branch.company_id,
             client_id: clientId,
             branch_id,
             barber_id,
