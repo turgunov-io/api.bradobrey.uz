@@ -1,4 +1,5 @@
 const { db } = require("../config/postgres");
+const crypto = require('crypto');
 const { toAbsolutePublicUrl } = require("../config/uploads");
 const jwt = require("jsonwebtoken");
 const { nextZonedDayStartIso, zonedDayStartIso } = require('../utils/timezone');
@@ -322,11 +323,18 @@ class Kiosk {
             return res.status(500).json({ error: deleteError.message });
         }
 
+        const deviceToken = crypto.randomBytes(32).toString('base64url');
+        const deviceTokenHash = crypto
+            .createHash('sha256')
+            .update(deviceToken)
+            .digest('hex');
+
         const { data: inserted, error: insertError } = await db
             .from("kiosks")
             .insert({
                 branch_id,
                 device_name,
+                device_token_hash: deviceTokenHash,
             })
             .select("id, branch_id, device_name")
             .maybeSingle();
@@ -335,7 +343,11 @@ class Kiosk {
             return res.status(500).json({ error: insertError.message });
         }
 
-        return res.status(201).json({ branch_id: inserted.branch_id });
+        return res.status(201).json({
+            branch_id: inserted.branch_id,
+            kiosk_id: inserted.id,
+            device_token: deviceToken,
+        });
     }
 
     async socketTicket(req, res) {
